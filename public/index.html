@@ -306,7 +306,7 @@ body.login-page .box {
 .toast.info    { background: #1a73e8; }
 .toast.warning { background: #e67e22; }
 .toast .icon { font-size: 20px; flex-shrink: 0; }
-.toast .msg { flex: 1; line-height: 1.4; }
+.toast .msg { display: block; flex: 1; line-height: 1.4; }
 .toast .close {
   background: none;
   border: none;
@@ -468,7 +468,7 @@ body.dashboard-page {
 
 /* ===== SECTION HEADER IMAGES ===== */
 .card h3 { display: flex; align-items: center; gap: 10px; }
-.card h3::before {
+.card[class*="section-"] h3::before {
   content: '';
   display: inline-block;
   width: 32px;
@@ -1507,6 +1507,11 @@ function escapeQuote(s) {
   return String(s).replace(/'/g, '').replace(/"/g, '').replace(/\\/g, '');
 }
 
+function escHtml(v) {
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 function csvEscape(value) {
   if (value === null || value === undefined) return '';
   var s = String(value);
@@ -1724,9 +1729,9 @@ async function askAIForAdmin(question, profiles, submissions) {
         var icon = a.is_correct ? '\u2713 Correct' : '\u2717 Wrong';
         html += '<tr>' +
           '<td>' + a.question_number + '</td>' +
-          '<td>' + (questionText || '-') + '</td>' +
-          '<td>' + (a.student_answer || '-') + '</td>' +
-          '<td>' + correctAns + '</td>' +
+          '<td>' + escHtml(questionText || '-') + '</td>' +
+          '<td>' + escHtml(a.student_answer || '-') + '</td>' +
+          '<td>' + escHtml(correctAns) + '</td>' +
           '<td class="' + cls + '">' + icon + '</td>' +
           '<td>' + (a.awarded_marks != null ? a.awarded_marks : 0) + '</td>' +
           '<td><button onclick="explainAnswer(\'' + escapeQuote(questionText) + '\', \'' + escapeQuote(a.student_answer || '') + '\', \'' + escapeQuote(correctAns) + '\', ' + (a.is_correct ? 'true' : 'false') + ', ' + a.question_number + ')">Describe</button></td>' +
@@ -2149,8 +2154,8 @@ async function askAIForAdmin(question, profiles, submissions) {
           var cls = a.is_correct ? 'correct' : 'incorrect';
           var icon = a.is_correct ? '\u2713' : '\u2717';
           html += '<tr><td>' + a.question_number + '</td>' +
-            '<td>' + (keyRow && keyRow.question_text ? keyRow.question_text : '-') + '</td>' +
-            '<td>' + (a.student_answer || '-') + '</td>' +
+            '<td>' + escHtml(keyRow && keyRow.question_text ? keyRow.question_text : '-') + '</td>' +
+            '<td>' + escHtml(a.student_answer || '-') + '</td>' +
             '<td>' + (keyRow ? keyRow.correct_answer : '-') + '</td>' +
             '<td class="' + cls + '">' + icon + '</td>' +
             '<td>' + (a.awarded_marks || 0) + ' / ' + (keyRow ? keyRow.marks : '?') + '</td></tr>';
@@ -4006,156 +4011,6 @@ async function askAIForAdmin(question, profiles, submissions) {
 
   window.runAllTests = runAllTests;
   
-})();
-// ============================================================
-// PART 1 — AI FIXES
-// ============================================================
-
-function cleanAIText(t) {
-  return String(t || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-}
-
-// Pulls the first {...} block out of an AI reply and parses it
-function extractJSON(text) {
-  if (!text) return null;
-  var t = cleanAIText(text).replace(/```json|```/g, '').trim();
-  var s = t.indexOf('{'), e = t.lastIndexOf('}');
-  if (s === -1 || e <= s) return null;
-  try { return JSON.parse(t.slice(s, e + 1)); } catch (err) { return null; }
-}
-
-// Calls the proxy; if the model rejects "reasoning_effort", retries without it
-async function callGroqSafe(body) {
-  try {
-    return await callGroqAI(body);
-  } catch (e) {
-    if (body.reasoning_effort && /reasoning/i.test(e.message)) {
-      delete body.reasoning_effort;
-      return await callGroqAI(body);
-    }
-    throw e;
-  }
-}
-
-async function callGroqChat(prompt, maxTokens, temperature) {
-  var data = await callGroqSafe({
-    model: 'openai/gpt-oss-120b',
-    messages: [{ role: 'user', content: prompt }],
-    temperature: (temperature === undefined ? 0 : temperature),
-    max_tokens: Math.max(maxTokens || 600, 2500),   // hidden reasoning also uses tokens
-    reasoning_effort: 'low'
-  });
-  if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
-  if (data.choices && data.choices[0] && data.choices[0].message) {
-    var out = cleanAIText(data.choices[0].message.content);
-    if (!out) throw new Error('AI returned an empty answer. Try again.');
-    return out;
-  }
-  return 'No answer.';
-}
-
-async function callGroqVision(prompt, imageBase64, maxTokens) {
-  var tokens = Math.max(maxTokens || 800, 3000);
-  for (var attempt = 0; attempt < 2; attempt++) {
-    var data = await callGroqAI({
-      model: 'qwen/qwen3.8-27b',
-      messages: [{
-        role: 'user',
-        content: [
-          { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: imageBase64 } }
-        ]
-      }],
-      temperature: 0.1,
-      max_tokens: tokens
-    });
-    if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
-    if (data.choices && data.choices[0] && data.choices[0].message) {
-      var out = cleanAIText(data.choices[0].message.content);
-      if (out) return out;
-    }
-    tokens = 6000;   // empty reply: retry once with a bigger budget
-  }
-  throw new Error('AI returned empty text for this image.');
-}
-
-// ---- Test AI button (bigger token budget so the reply is not empty) ----
-window.testAIProxy = async function () {
-  var result = document.getElementById('aiTestResult');
-  if (!result) return;
-  result.style.display = 'block';
-  result.style.background = '#e3f2fd';
-  result.style.color = '#1565c0';
-  result.textContent = 'Testing AI connection...';
-  try {
-    var text = await callGroqChat('Say "AI is working" in 3 words', 300, 0);
-    result.style.background = '#e8f5e9';
-    result.style.color = '#1b5e20';
-    result.innerHTML = '✅ <b>AI connection works!</b><br>Reply: ' + text.replace(/</g, '&lt;').substring(0, 200);
-  } catch (err) {
-    var m = String(err.message || err);
-    result.style.background = '#ffebee';
-    result.style.color = '#b71c1c';
-    if (m.indexOf('not configured') !== -1) result.innerHTML = '❌ <b>Secret missing.</b><br>Add <code>GROQ_API_KEY</code> in Supabase → Edge Functions → Secrets, then redeploy.';
-    else if (/401|invalid_api_key|Invalid API Key/.test(m)) result.innerHTML = '❌ <b>API key is invalid.</b><br>Replace GROQ_API_KEY in Supabase Secrets, then redeploy.';
-    else result.innerHTML = '❌ <b>AI test failed.</b><br>' + m.replace(/</g, '&lt;').substring(0, 300);
-  }
-};
-
-// ---- Old "Read All" buttons: show an error instead of a false "success" ----
-(function () {
-  var oq = window.readAllQuestionPapers;
-  if (oq) window.readAllQuestionPapers = async function () {
-    await oq();
-    var ta = document.getElementById('akBulkQuestions');
-    if (ta && !ta.value.trim()) {
-      var m = document.getElementById('qpMsg');
-      if (m) { m.className = 'msg err'; m.textContent = 'AI could not read any questions from the page(s). Try a clearer photo.'; }
-      var p = document.getElementById('qpProgress'); if (p) p.textContent = '';
-    }
-  };
-  var oa = window.readAllAnswerKeys;
-  if (oa) window.readAllAnswerKeys = async function () {
-    await oa();
-    var ta = document.getElementById('akBulk');
-    if (ta && !ta.value.trim()) {
-      var m = document.getElementById('akImgMsg');
-      if (m) { m.className = 'msg err'; m.textContent = 'AI could not read any answers from the page(s). Try a clearer photo.'; }
-      var p = document.getElementById('akImgProgress'); if (p) p.textContent = '';
-    }
-  };
-})();
-
-// ---- Student page: show every page of a multi-page paper ----
-(function () {
-  var ov = window.viewAnswers;
-  if (!ov) return;
-  window.viewAnswers = async function (id) {
-    await ov(id);
-    document.querySelectorAll('#answerContent img').forEach(function (im) {
-      var src = im.getAttribute('src') || '';
-      if (src.indexOf('|') === -1) return;
-      var parent = im.parentNode;
-      src.split('|').forEach(function (u) {
-        if (!u) return;
-        var n = im.cloneNode(false);
-        n.setAttribute('src', u);
-        n.style.display = 'block';
-        n.style.marginBottom = '8px';
-        parent.insertBefore(n, im);
-      });
-      parent.removeChild(im);
-    });
-  };
-})();
-</script>
-<script>
-// Admin page still needs js/admin.js (see note below)
-(function () {
-  if (location.hash.replace('#', '') !== 'admin') return;
-  var s = document.createElement('script');
-  s.src = 'js/admin.js';
-  document.body.appendChild(s);
 })();
 // ============================================================
 // PART 1 — AI FIXES
