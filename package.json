@@ -1,4 +1,5 @@
-﻿{
+
+{
   "name": "smr-server",
   "version": "1.0.0",
   "description": "SMR local AI proxy on port 5050",
